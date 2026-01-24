@@ -1,0 +1,260 @@
+================================================================================
+                    PARANOISE CASE DESIGN - PKE METER STYLE
+                         TinkerCAD Build Instructions
+================================================================================
+
+OVERVIEW:
+---------
+T-shaped handheld device inspired by Ghostbusters PKE meter
+- Main body (handle) holds ESP32 + screen
+- T-bar on top holds TEA5767 radio + 2x MAX9814 mics
+- Telescoping antenna plugs into center top
+- Audio jack on T-bar for headphones
+
+================================================================================
+                              MEASUREMENTS
+================================================================================
+
+All measurements in millimeters (inches in parentheses)
+
+COMPONENT SIZES:
+----------------
+ESP32-S3 Waveshare 1.47" display:
+  - Board width:  ~22mm (0.87")
+  - Board height: ~55mm (2.17")
+  - Board depth:  ~8mm with screen (0.31")
+  - Screen area:  ~17mm x 42mm visible
+
+TEA5767 module:     ~25mm x 25mm x 10mm (1" x 1" x 0.4")
+MAX9814 modules:    ~25mm x 25mm x 8mm each (1" x 1" x 0.3")
+
+================================================================================
+                            CASE DIMENSIONS
+================================================================================
+
+MAIN BODY (Handle):
+-------------------
+  - Width:  32mm (1.26") - enough for board + walls
+  - Height: 75mm (2.95") - board + USB access + bottom
+  - Depth:  18mm (0.71") - board + back wall
+
+  Wall thickness: 2mm throughout
+
+
+         32mm
+    +------------+
+    |            |
+    |  +------+  |
+    |  |SCREEN|  |  75mm
+    |  |      |  |  total
+    |  +------+  |
+    |   [USB]    |
+    +------------+
+
+    Front View - Main Body
+
+
+T-BAR (Top cross piece):
+------------------------
+  - Total width: 100mm (3.94")
+  - Height: 32mm (1.26")
+  - Depth: 28mm (1.10") - room for modules
+
+  Breakdown:
+    - Left mic arm:   30mm from center
+    - Center:         40mm for TEA5767 + antenna
+    - Right mic arm:  30mm from center
+
+
+    100mm total
+    <---------------------------------->
+
+    +----+    +------------+    +----+
+    |MIC |    | TEA5767    |    |MIC |   32mm
+    | L  |    |   (o) ANT  |    | R  |   tall
+    +----+    +------------+    +----+
+       \            |             /
+        \           |            /
+         \__________|___________/
+                    |
+              +-----------+
+              |   BODY    |
+
+
+    Top View of T-Bar:
+
+    +--------+--------+--------+
+    | MAX    | TEA    | MAX    |  28mm
+    | 9814   | 5767   | 9814   |  deep
+    | LEFT   |   O <- antenna jack
+    +--------+--------+--------+
+                 O <- audio jack (front or side)
+
+
+================================================================================
+                        TINKERCAD BUILD STEPS
+================================================================================
+
+STEP 1: CREATE MAIN BODY
+------------------------
+1. Drag a BOX onto workspace
+2. Set size: 32mm (W) x 75mm (H) x 18mm (D)
+3. This is your outer shell
+
+4. Create another BOX for hollow inside:
+   Size: 28mm (W) x 71mm (H) x 14mm (D)
+5. Position it centered, 2mm from front face
+6. Make it a HOLE and group with outer box
+
+STEP 2: SCREEN CUTOUT (Front)
+-----------------------------
+1. Create BOX: 19mm (W) x 44mm (H) x 5mm (D)
+2. Position on FRONT face, centered horizontally
+3. Place 8mm down from top of body
+4. Make it a HOLE and group
+
+STEP 3: USB-C CUTOUT (Bottom)
+-----------------------------
+1. Create BOX: 10mm (W) x 4mm (H) x 10mm (D)
+2. Position at bottom center of body
+3. Make it a HOLE and group
+
+STEP 4: BUTTON ACCESS (Side - Boot/RST)
+---------------------------------------
+1. Create two small cylinders: 3mm diameter x 5mm
+2. Position on right side, near bottom
+3. Space 8mm apart vertically
+4. Make HOLES and group
+
+STEP 5: CREATE T-BAR BASE
+-------------------------
+1. Create BOX: 100mm (W) x 32mm (H) x 28mm (D)
+2. Position on TOP of main body, centered
+
+3. Hollow it out with another box:
+   Size: 96mm (W) x 28mm (H) x 24mm (D)
+   Make HOLE and group
+
+STEP 6: ANTENNA HOLE (Top center of T-bar)
+------------------------------------------
+1. Create CYLINDER: 6mm diameter x 10mm tall
+   (size for your antenna jack)
+2. Position at top center of T-bar
+3. Make HOLE and group
+
+STEP 7: AUDIO JACK HOLE (Front of T-bar)
+----------------------------------------
+1. Create CYLINDER: 7mm diameter x 10mm
+   (for 3.5mm panel mount or access to module jack)
+2. Position on front of T-bar, offset to left of antenna
+3. Make HOLE and group
+
+STEP 8: MIC ANGLES
+------------------
+The mic compartments should angle outward:
+
+1. At LEFT end of T-bar, create a wedge or angled cut
+   - Angle outward ~20-30 degrees
+   - This aims the mic at "11 o'clock"
+
+2. At RIGHT end, mirror the angle
+   - Aims mic at "1 o'clock"
+
+TIP: Use a BOX rotated 20 degrees as a HOLE to cut the angle
+
+STEP 9: MIC HOLES
+-----------------
+1. Create small holes or mesh pattern on angled faces
+2. Sound needs to reach the mic element!
+3. Small grid of 2mm holes works great
+
+STEP 10: SPLIT FOR PRINTING
+---------------------------
+Option A - Front/Back split:
+  - Cut body in half front-to-back
+  - Add screw posts in corners (4mm diameter holes)
+  - Use M2 or M2.5 screws
+
+Option B - Top/Bottom split:
+  - Cut horizontally below T-bar
+  - Easier to assemble electronics
+
+================================================================================
+                           ASSEMBLY DIAGRAM
+================================================================================
+
+EXPLODED VIEW:
+
+                    [Telescoping Antenna]
+                           |||
+                    +------|||------+
+        +------+    |   TEA5767    |    +------+
+        |MAX   |----| (audio jack) |----|MAX   |
+        |9814 L|    |              |    |9814 R|
+        +------+    +--------------+    +------+
+                           |
+                    +------+------+
+                    |  ESP32-S3   |
+                    |  +-------+  |
+                    |  |SCREEN |  |
+                    |  |       |  |
+                    |  +-------+  |
+                    |             |
+                    |    [USB]    |
+                    +-------------+
+
+
+INTERNAL MOUNTING:
+------------------
+- ESP32 board: Friction fit or small tabs/clips
+- TEA5767: Double-sided tape or small platform
+- MAX9814s: Hot glue or friction pockets
+- Wire routing: Keep power wires away from mic wires (noise)
+
+================================================================================
+                          PRINTING TIPS
+================================================================================
+
+RESIN (ChituBox):
+- Print body upright with supports on back
+- Print T-bar flat for best detail
+- 0.05mm layer height for smooth finish
+- Consider splitting into pieces for easier printing
+
+FILAMENT (if using FDM):
+- Print body upright
+- T-bar might need supports under wings
+- 0.2mm layers, 15-20% infill
+- PLA or PETG works great
+
+POST-PROCESSING:
+- Sand and prime for that smooth PKE meter look
+- Paint matte black base
+- Chrome accents on edges
+- Teal glow details?
+
+================================================================================
+                         REFERENCE IMAGES
+================================================================================
+
+Search these for inspiration:
+- "PKE meter prop replica"
+- "Ghost hunting equipment"
+- "Handheld EMF detector case"
+- "Spirit box enclosure"
+
+================================================================================
+                              NOTES
+================================================================================
+
+- Leave ~0.5mm tolerance for parts to fit
+- Test fit your actual modules with cardboard first!
+- USB must be accessible for programming
+- Consider adding lanyard loop at bottom
+- Antenna should be removable for transport
+
+================================================================================
+
+Good luck with the build! This thing is gonna look SICK!
+
+================================================================================

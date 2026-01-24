@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pio run:*)",
+      "WebSearch",
+      "WebFetch(domain:www.waveshare.com)"
+    ]
+  }
+}

@@ -1,0 +1,562 @@
+// PARANOISE 5.0 - FIXED VERSION FOR ST7789
+// Waveshare ESP32-S3-Touch-LCD-1.9 (170x320, ST7789, SPI)
+// Fixed black screen issue with proper initialization
+
+#include <Wire.h>
+#include <SPI.h>
+#include <TFT_eSPI.h>
+
+// ============== PIN DEFINITIONS ==============
+// Waveshare ESP32-S3-Touch-LCD-1.9 Display Pins (ST7789)
+#define LCD_RST       9
+#define LCD_CLK       10
+#define LCD_DC        11
+#define LCD_CS        12
+#define LCD_DIN       13   // MOSI
+#define LCD_BL        14   // Backlight
+
+// Touch Panel I2C (shared with SI4703)
+#define TP_RST        17
+#define TP_INT        21
+#define I2C_SDA       47
+#define I2C_SCL       48
+
+// SI4703 Pins
+#define SI4703_RST    1     // Reset pin (directly connected)
+#define SI4703_ADDR   0x10
+
+// SI4703 Register Definitions
+#define DEVICEID      0x00
+#define CHIPID        0x01
+#define POWERCFG      0x02
+#define CHANNEL       0x03
+#define SYSCONFIG1    0x04
+#define SYSCONFIG2    0x05
+#define SYSCONFIG3    0x06
+#define TEST1         0x07
+#define STATUSRSSI    0x0A
+#define READCHAN      0x0B
+
+// Register bit definitions
+#define DMUTE         0x4000
+#define ENABLE        0x0001
+#define TUNE          0x8000
+#define STC           0x4000
+#define SFBL          0x2000
+#define SEEK          0x0100
+#define SEEKUP        0x0200
+
+// Display colors
+#define COLOR_BG      TFT_BLACK
+#define COLOR_TEXT    TFT_WHITE
+#define COLOR_FREQ    TFT_CYAN
+#define COLOR_LABEL   TFT_YELLOW
+#define COLOR_SIGNAL  TFT_GREEN
+
+// ============== GLOBAL VARIABLES ==============
+uint16_t si4703_registers[16];
+uint16_t currentChannel = 1015;  // Default: 101.5 MHz
+uint8_t currentVolume = 10;
+uint8_t currentRSSI = 0;
+bool radioFound = false;
+
+// Display object
+TFT_eSPI tft = TFT_eSPI();
+
+// ============== FUNCTION DECLARATIONS ==============
+void initDisplay();
+void updateDisplay();
+void showMessage(const char* line1, const char* line2, uint16_t color);
+void showSeeking(bool up);
+void si4703_readRegisters();
+void si4703_writeRegisters();
+bool si4703_init();
+void si4703_setChannel(uint16_t channel);
+uint16_t si4703_getChannel();
+uint8_t si4703_getRSSI();
+void si4703_seekUp();
+void si4703_seekDown();
+void si4703_setVolume(uint8_t volume);
+
+// ============== DISPLAY FUNCTIONS ==============
+
+void initDisplay() {
+    Serial.println("=== Initializing Display ===");
+    
+    // Configure backlight pin first
+    pinMode(LCD_BL, OUTPUT);
+    digitalWrite(LCD_BL, LOW);  // Start with backlight OFF
+    delay(100);
+    
+    // Initialize SPI manually for better control
+    SPI.begin(LCD_CLK, -1, LCD_DIN, LCD_CS);
+    SPI.setFrequency(40000000);  // 40MHz
+    
+    Serial.println("SPI initialized");
+    
+    // Initialize TFT_eSPI
+    tft.init();
+    delay(100);
+    
+    Serial.println("TFT init called");
+    
+    // Set rotation - try different values if display is wrong orientation
+    // 0 = portrait, 1 = landscape, 2 = portrait inverted, 3 = landscape inverted
+    tft.setRotation(0);  
+    
+    // Fill screen with test color first
+    Serial.println("Testing display with blue...");
+    tft.fillScreen(TFT_BLUE);
+    delay(100);
+    
+    // Now turn on backlight
+    digitalWrite(LCD_BL, HIGH);
+    Serial.println("Backlight ON - You should see BLUE!");
+    delay(3000);  // Keep blue for 3 seconds so you can see it
+    
+    Serial.println("Blue test OK! Drawing interface...");
+    
+    // Clear and draw interface
+    Serial.println("Step 1: Clearing to black...");
+    tft.fillScreen(COLOR_BG);
+    delay(100);
+    
+    Serial.println("Step 2: Drawing title...");
+    // Draw title with white to verify display works
+    tft.setTextColor(TFT_WHITE, COLOR_BG);
+    tft.setTextSize(2);
+    tft.setCursor(10, 10);
+    tft.println("PARANOISE");
+    
+    Serial.println("Step 3: Drawing version...");
+    tft.setTextSize(2);
+    tft.setCursor(35, 35);
+    tft.println("5.0");
+    
+    Serial.println("Step 4: Drawing subtitle...");
+    tft.setTextSize(1);
+    tft.setCursor(50, 55);
+    tft.println("FM RADIO");
+    
+    Serial.println("Step 5: Drawing separator...");
+    // Draw separator line
+    tft.drawLine(0, 75, 170, 75, COLOR_LABEL);
+    
+    Serial.println("Display initialized successfully!");
+    Serial.println("If you see this, display should be showing interface!");
+}
+
+void updateDisplay() {
+    // Clear frequency area
+    tft.fillRect(0, 85, 170, 80, COLOR_BG);
+    
+    // Display frequency - large text
+    tft.setTextColor(COLOR_FREQ, COLOR_BG);
+    tft.setTextSize(4);
+    
+    char freqStr[10];
+    sprintf(freqStr, "%d.%d", currentChannel / 10, currentChannel % 10);
+    
+    // Center the frequency
+    int16_t x = (170 - (strlen(freqStr) * 24)) / 2;
+    tft.setCursor(x, 95);
+    tft.println(freqStr);
+    
+    // MHz label
+    tft.setTextSize(2);
+    tft.setCursor(60, 130);
+    tft.println("MHz");
+    
+    // Draw separator
+    tft.drawLine(0, 165, 170, 165, COLOR_LABEL);
+    
+    // Signal strength bar
+    tft.fillRect(10, 175, 150, 20, TFT_DARKGREY);
+    int barWidth = map(currentRSSI, 0, 75, 0, 150);
+    if (barWidth > 150) barWidth = 150;
+    if (barWidth < 0) barWidth = 0;
+    
+    uint16_t barColor = TFT_RED;
+    if (currentRSSI > 25) barColor = TFT_ORANGE;
+    if (currentRSSI > 40) barColor = TFT_YELLOW;
+    if (currentRSSI > 55) barColor = COLOR_SIGNAL;
+    
+    tft.fillRect(10, 175, barWidth, 20, barColor);
+    
+    // Signal label
+    tft.setTextColor(COLOR_TEXT, COLOR_BG);
+    tft.setTextSize(1);
+    tft.setCursor(10, 200);
+    tft.print("SIGNAL: ");
+    tft.print(currentRSSI);
+    tft.println(" dB");
+    
+    // Volume indicator
+    tft.fillRect(10, 215, 150, 15, COLOR_BG);
+    tft.setCursor(10, 215);
+    tft.print("VOL: ");
+    for (int i = 0; i < 15; i++) {
+        if (i < currentVolume) {
+            tft.print("|");
+        } else {
+            tft.print(".");
+        }
+    }
+    
+    // Draw separator
+    tft.drawLine(0, 235, 170, 235, COLOR_LABEL);
+    
+    // Instructions
+    tft.setTextColor(COLOR_LABEL, COLOR_BG);
+    tft.setTextSize(1);
+    tft.setCursor(5, 245);
+    tft.println("Commands:");
+    tft.setTextColor(COLOR_TEXT, COLOR_BG);
+    tft.setCursor(5, 260);
+    tft.println("+ - : Seek Up/Down");
+    tft.setCursor(5, 275);
+    tft.println("u d : Tune +/-0.1");
+    tft.setCursor(5, 290);
+    tft.println("0-9 : Volume");
+    tft.setCursor(5, 305);
+    tft.println("s   : Status");
+}
+
+void showMessage(const char* line1, const char* line2, uint16_t color) {
+    tft.fillRect(0, 85, 170, 80, COLOR_BG);
+    tft.setTextColor(color, COLOR_BG);
+    tft.setTextSize(2);
+    tft.setCursor(10, 95);
+    tft.println(line1);
+    tft.setCursor(10, 120);
+    tft.println(line2);
+}
+
+void showSeeking(bool up) {
+    if (up) {
+        showMessage("SEEKING", "UP...", TFT_ORANGE);
+    } else {
+        showMessage("SEEKING", "DOWN...", TFT_ORANGE);
+    }
+}
+
+// ============== SI4703 FUNCTIONS ==============
+
+void si4703_readRegisters() {
+    Wire.requestFrom(SI4703_ADDR, 32);
+    
+    // SI4703 returns registers starting at 0x0A, wrapping around
+    for (int i = 0x0A; i < 0x10; i++) {
+        if (Wire.available() >= 2) {
+            si4703_registers[i] = (Wire.read() << 8) | Wire.read();
+        }
+    }
+    for (int i = 0x00; i < 0x0A; i++) {
+        if (Wire.available() >= 2) {
+            si4703_registers[i] = (Wire.read() << 8) | Wire.read();
+        }
+    }
+}
+
+void si4703_writeRegisters() {
+    Wire.beginTransmission(SI4703_ADDR);
+    for (int i = 0x02; i <= 0x07; i++) {
+        Wire.write(si4703_registers[i] >> 8);
+        Wire.write(si4703_registers[i] & 0xFF);
+    }
+    Wire.endTransmission();
+}
+
+bool si4703_init() {
+    Serial.println("=== Initializing SI4703 ===");
+    
+    // SI4703 2-wire mode selection sequence
+    // Step 1: Set RST low
+    pinMode(SI4703_RST, OUTPUT);
+    digitalWrite(SI4703_RST, LOW);
+    delay(10);
+    
+    // Step 2: Set SDA low (to select 2-wire/I2C mode)
+    pinMode(I2C_SDA, OUTPUT);
+    digitalWrite(I2C_SDA, LOW);
+    delay(10);
+    
+    // Step 3: Release RST (go high) while SDA is still low
+    digitalWrite(SI4703_RST, HIGH);
+    delay(10);
+    
+    // Step 4: Now start I2C
+    Wire.begin(I2C_SDA, I2C_SCL);
+    Wire.setClock(100000);  // 100kHz
+    delay(100);
+    
+    // Try to read registers
+    si4703_readRegisters();
+    
+    Serial.print("Device ID: 0x");
+    Serial.println(si4703_registers[DEVICEID], HEX);
+    Serial.print("Chip ID: 0x");
+    Serial.println(si4703_registers[CHIPID], HEX);
+    
+    // Check for valid chip
+    if (si4703_registers[CHIPID] == 0x0000 && si4703_registers[DEVICEID] == 0x0000) {
+        Serial.println("SI4703 not responding!");
+        return false;
+    }
+    
+    // Enable oscillator
+    si4703_registers[TEST1] = 0x8100;
+    si4703_writeRegisters();
+    delay(500);
+    
+    // Power up
+    si4703_readRegisters();
+    si4703_registers[POWERCFG] = DMUTE | ENABLE;
+    si4703_registers[SYSCONFIG1] |= (1 << 12);
+    si4703_registers[SYSCONFIG2] = 0x0F10;
+    si4703_writeRegisters();
+    delay(110);
+    
+    Serial.println("SI4703 initialized!");
+    return true;
+}
+
+void si4703_setChannel(uint16_t channel) {
+    if (!radioFound) return;
+    
+    uint16_t newChannel = channel - 875;
+    
+    si4703_readRegisters();
+    si4703_registers[CHANNEL] &= 0xFE00;
+    si4703_registers[CHANNEL] |= newChannel;
+    si4703_registers[CHANNEL] |= TUNE;
+    si4703_writeRegisters();
+    
+    unsigned long startTime = millis();
+    while (1) {
+        si4703_readRegisters();
+        if ((si4703_registers[STATUSRSSI] & STC) != 0) break;
+        if (millis() - startTime > 2000) break;
+        delay(10);
+    }
+    
+    si4703_registers[CHANNEL] &= ~TUNE;
+    si4703_writeRegisters();
+    
+    currentChannel = channel;
+    currentRSSI = si4703_getRSSI();
+    
+    Serial.print("Tuned to: ");
+    Serial.print(channel / 10);
+    Serial.print(".");
+    Serial.println(channel % 10);
+    
+    updateDisplay();
+}
+
+uint16_t si4703_getChannel() {
+    si4703_readRegisters();
+    uint16_t channel = si4703_registers[READCHAN] & 0x03FF;
+    return channel + 875;
+}
+
+uint8_t si4703_getRSSI() {
+    if (!radioFound) return 0;
+    si4703_readRegisters();
+    return si4703_registers[STATUSRSSI] & 0x00FF;
+}
+
+void si4703_seekUp() {
+    if (!radioFound) return;
+    
+    Serial.println("Seeking up...");
+    showSeeking(true);
+    
+    si4703_readRegisters();
+    si4703_registers[POWERCFG] |= SEEK | SEEKUP;
+    si4703_writeRegisters();
+    
+    unsigned long startTime = millis();
+    while (1) {
+        si4703_readRegisters();
+        if ((si4703_registers[STATUSRSSI] & STC) != 0) break;
+        if (millis() - startTime > 5000) break;
+        delay(10);
+    }
+    
+    si4703_registers[POWERCFG] &= ~SEEK;
+    si4703_writeRegisters();
+    
+    currentChannel = si4703_getChannel();
+    currentRSSI = si4703_getRSSI();
+    
+    Serial.print("Found: ");
+    Serial.print(currentChannel / 10);
+    Serial.print(".");
+    Serial.println(currentChannel % 10);
+    
+    updateDisplay();
+}
+
+void si4703_seekDown() {
+    if (!radioFound) return;
+    
+    Serial.println("Seeking down...");
+    showSeeking(false);
+    
+    si4703_readRegisters();
+    si4703_registers[POWERCFG] |= SEEK;
+    si4703_registers[POWERCFG] &= ~SEEKUP;
+    si4703_writeRegisters();
+    
+    unsigned long startTime = millis();
+    while (1) {
+        si4703_readRegisters();
+        if ((si4703_registers[STATUSRSSI] & STC) != 0) break;
+        if (millis() - startTime > 5000) break;
+        delay(10);
+    }
+    
+    si4703_registers[POWERCFG] &= ~SEEK;
+    si4703_writeRegisters();
+    
+    currentChannel = si4703_getChannel();
+    currentRSSI = si4703_getRSSI();
+    
+    Serial.print("Found: ");
+    Serial.print(currentChannel / 10);
+    Serial.print(".");
+    Serial.println(currentChannel % 10);
+    
+    updateDisplay();
+}
+
+void si4703_setVolume(uint8_t volume) {
+    if (!radioFound) return;
+    
+    if (volume > 15) volume = 15;
+    si4703_readRegisters();
+    si4703_registers[SYSCONFIG2] &= 0xFFF0;
+    si4703_registers[SYSCONFIG2] |= volume;
+    si4703_writeRegisters();
+    currentVolume = volume;
+    Serial.print("Volume: ");
+    Serial.println(volume);
+    updateDisplay();
+}
+
+// ============== SETUP ==============
+void setup() {
+    Serial.begin(115200);
+    delay(2000);
+    
+    Serial.println();
+    Serial.println("================================");
+    Serial.println("  PARANOISE 5.0 - FM Radio");
+    Serial.println("  ESP32-S3 + SI4703 + LCD");
+    Serial.println("  FIXED VERSION");
+    Serial.println("================================");
+    Serial.println();
+    
+    // FIRST: Initialize display (uses SPI)
+    initDisplay();
+    
+    showMessage("Starting", "Radio...", TFT_WHITE);
+    delay(1000);
+    
+    // SECOND: Initialize SI4703 (uses I2C)
+    radioFound = si4703_init();
+    
+    if (!radioFound) {
+        Serial.println("SI4703 not found!");
+        showMessage("NO RADIO", "Check Wire", TFT_RED);
+        delay(2000);
+        currentRSSI = 0;
+        updateDisplay();
+    } else {
+        // Tune to default station
+        si4703_setChannel(currentChannel);
+        si4703_setVolume(currentVolume);
+    }
+    
+    Serial.println();
+    Serial.println("Commands: + - u d 0-9 s");
+    Serial.println();
+}
+
+// ============== MAIN LOOP ==============
+void loop() {
+    if (Serial.available()) {
+        char cmd = Serial.read();
+        
+        switch (cmd) {
+            case '+':
+                si4703_seekUp();
+                break;
+            case '-':
+                si4703_seekDown();
+                break;
+            case 'u':
+            case 'U':
+                if (currentChannel < 1080) {
+                    si4703_setChannel(currentChannel + 1);
+                }
+                break;
+            case 'd':
+            case 'D':
+                if (currentChannel > 875) {
+                    si4703_setChannel(currentChannel - 1);
+                }
+                break;
+            case 's':
+            case 'S':
+                currentRSSI = si4703_getRSSI();
+                Serial.println();
+                Serial.print("Freq: ");
+                Serial.print(currentChannel / 10);
+                Serial.print(".");
+                Serial.println(currentChannel % 10);
+                Serial.print("RSSI: ");
+                Serial.println(currentRSSI);
+                updateDisplay();
+                break;
+            case '0': case '1': case '2': case '3': case '4':
+            case '5': case '6': case '7': case '8': case '9':
+                si4703_setVolume((cmd - '0') + 6);
+                break;
+            case 'i':
+            case 'I':
+                Serial.println("Re-initializing radio...");
+                radioFound = si4703_init();
+                if (radioFound) {
+                    si4703_setChannel(currentChannel);
+                }
+                break;
+            case 't':
+            case 'T':
+                // Test display
+                Serial.println("Testing display colors...");
+                tft.fillScreen(TFT_RED);
+                delay(500);
+                tft.fillScreen(TFT_GREEN);
+                delay(500);
+                tft.fillScreen(TFT_BLUE);
+                delay(500);
+                tft.fillScreen(COLOR_BG);
+                updateDisplay();
+                break;
+        }
+    }
+    
+    // Update signal every 3 seconds
+    static unsigned long lastUpdate = 0;
+    if (millis() - lastUpdate > 3000) {
+        if (radioFound) {
+            currentRSSI = si4703_getRSSI();
+            updateDisplay();
+        }
+        lastUpdate = millis();
+    }
+    
+    delay(10);
+}

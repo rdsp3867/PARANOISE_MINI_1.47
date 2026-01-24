@@ -1,0 +1,249 @@
+================================================================================
+                         PARANOISE PROJECT SUMMARY
+                      Paranormal Investigation Device
+                           ESP32-S3 Waveshare 1.47"
+================================================================================
+
+PROJECT OVERVIEW:
+-----------------
+Compact handheld paranormal investigation device called "PARANOISE"
+Built on Waveshare ESP32-S3 1.47" Touch LCD (172x320 pixels)
+Design aesthetic: Professional chrome/metallic styling, teal/white/black colors
+
+FEATURES COMPLETED:
+-------------------
+1. SPLASH SCREEN
+   - Ghost icon that fills with teal as loading progresses
+   - "PARANOISE" title, version display
+
+2. MAIN MENU
+   - 4 chrome-styled buttons: PARANOISE, MIMIC, TAROT, SETTINGS
+   - Chrome accent lines and beveled button effects
+
+3. SPIRIT BOX (PARANOISE)
+   - FM radio sweep 88.0 - 108.0 MHz using TEA5767 module
+   - Step size: 0.2 MHz (200kHz) for punchy sweeps
+   - Flutter: +/- 50kHz random variation per step
+   - Sweep speeds: 25, 50, 75, 100, 150, 200, 300 ms
+   - Forward/Reverse sweep direction toggle
+   - Chrome spinning ring animation during scanning
+   - Frequency display inside spinner
+   - Signal strength bar with chrome frame
+
+4. MIMIC (EVP RECORDER)
+   - Dual MAX9814 microphone support (stereo)
+   - Stereo noise reduction algorithm
+   - Live waveform display on canvas
+   - Anomaly detection with screen flash
+   - Anomaly counter with CLR button
+   - Recording timer (MM:SS)
+   - REC/STOP button (teal -> red when recording)
+   - STEREO NR toggle button
+   - SD card WAV file recording (8kHz, 16-bit stereo)
+   - Slide-down playback panel:
+     * I2S audio output playback
+     * Progress bar with real-time position
+     * Time display (current / total)
+     * Prev/Next file navigation
+     * DELETE individual files
+     * Auto-detect I2S DAC
+
+5. TAROT (78-Card Reader)
+   - Full 78-card deck (22 Major + 56 Minor Arcana)
+   - Past / Present / Future 3-card spread
+   - 30% chance of reversed cards
+   - Card meanings for upright and reversed
+   - Tap cards to see individual readings
+   - Navigate between cards with prev/next
+   - "NEW" button for fresh reading
+   - Chrome-styled UI throughout
+
+6. SETTINGS
+   - ERASE ALL EVPs button
+   - Back navigation to menu
+
+================================================================================
+                              WIRING DIAGRAM
+================================================================================
+
+ESP32-S3 WAVESHARE PIN ASSIGNMENTS:
+-----------------------------------
+DISPLAY:
+  - GFX_BL (Backlight): GPIO 46
+  - LCD_DC: GPIO 45
+  - LCD_CS: GPIO 21
+  - LCD_SCK: GPIO 38
+  - LCD_MOSI: GPIO 39
+  - LCD_RST: GPIO 40
+
+TOUCH (I2C - AXS5106L):
+  - TOUCH_SDA: GPIO 42
+  - TOUCH_SCL: GPIO 41
+  - TOUCH_RST: GPIO 47
+  - TOUCH_INT: GPIO 48
+
+TEA5767 FM RADIO (shares I2C bus with touch):
+  - SDA: GPIO 42
+  - SCL: GPIO 41
+  - I2C Address: 0x60
+
+SD CARD (onboard TF slot - SD_MMC 1-bit mode):
+  - SD_CLK: GPIO 14
+  - SD_CMD: GPIO 15
+  - SD_D0:  GPIO 16
+  (No external wiring needed - uses built-in TF card slot)
+  (Format TF card as FAT32 before use)
+
+I2S AUDIO OUTPUT (for EVP playback):
+  - I2S_BCLK: GPIO 1  (Bit Clock)
+  - I2S_LRC: GPIO 2   (Word Select / Left-Right Clock)
+  - I2S_DOUT: GPIO 3  (Data Out)
+
+  Options:
+  - MAX98357: Speaker output (can drive small speakers directly)
+  - PCM5102:  Line-level/headphone output (cleaner for headphones)
+
+  Wiring (example MAX98357):
+    MAX98357       ESP32-S3
+    --------       --------
+    VIN        ->  3.3V
+    GND        ->  GND
+    BCLK       ->  GPIO 1
+    LRC        ->  GPIO 2
+    DIN        ->  GPIO 3
+
+DUAL MAX9814 MICROPHONES:
+  - Left Mic OUT: GPIO 4
+  - Right Mic OUT: GPIO 5
+
+MAX9814 WIRING (EACH MIC):
+--------------------------
+  MAX9814 Pin    ->    ESP32-S3
+  -----------          --------
+  VDD            ->    3.3V
+  GND            ->    GND
+  OUT            ->    GPIO 4 (left) / GPIO 5 (right)
+  GAIN           ->    Leave floating (60dB max gain)
+  AR             ->    Leave floating (default attack/release)
+
+Only 3 wires per mic needed! 6 total for both.
+
+================================================================================
+                           MIC PLACEMENT NOTES
+================================================================================
+
+Recommended: Mount mics at "11 and 1 o'clock" angles on top of device
+
+        11        1
+          \      /
+           \    /
+            \  /
+         [SCREEN]
+
+- Mics angled outward ~30 degrees from vertical
+- Separation of 1.5-2+ inches between mics
+- This allows stereo noise cancellation to work effectively
+- Ambient noise hits both mics evenly -> cancelled
+- Directional sounds hit mics differently -> preserved
+
+================================================================================
+                            CASE DESIGN NOTES
+================================================================================
+
+Planned enclosure (3D printed):
+
+       TOP VIEW
+    +------------------+
+    | *              * |  <- Mic holes at 11/1 angle
+    |    +--------+    |
+    |    | SCREEN |    |
+    |    |        |    |
+    |    +--------+    |
+    |  o o o o o o o   |  <- Speaker grille
+    |      ====        |  <- USB-C slot
+    +------------------+
+
+Components to fit:
+- Waveshare ESP32-S3 1.47" display (~25mm x 50mm screen)
+- 2x MAX9814 mic modules
+- TEA5767 FM radio module
+- MAX98357 amp + small speaker
+- LiPo battery
+- SD card slot (optional, accessible)
+
+Target size: Credit card width, 4-5 inches tall, pocketable
+
+================================================================================
+                           MEMORY USAGE (CURRENT)
+================================================================================
+
+RAM:   36.9% used (120,880 / 327,680 bytes) - ~200KB free
+Flash: 23.9% used (799,901 / 3,342,336 bytes) - ~2.5MB free
+
+Plenty of room for additional features!
+
+================================================================================
+                              KEY FILES
+================================================================================
+
+Project Root: C:\Users\dpott\documents\platformio\projects\paranoise\
+
+src/main.cpp              - Main application code (all UI and logic)
+include/lv_conf.h         - LVGL configuration
+lib/TEA5767/TEA5767.h     - FM radio driver header
+lib/TEA5767/TEA5767.cpp   - FM radio driver implementation
+lib/esp_lcd_touch_axs5106l/ - Touch screen driver
+platformio.ini            - Build configuration
+
+================================================================================
+                             COLOR PALETTE
+================================================================================
+
+#define COLOR_BLACK         0x000000
+#define COLOR_WHITE         0xFFFFFF
+#define COLOR_TEAL          0x00CED1
+#define COLOR_DIM           0x888888  (lighter gray for visibility)
+#define COLOR_DARK          0x2a2a2a
+
+Chrome effect colors:
+#define COLOR_CHROME_PEAK   0xFFFFFF  (pure white highlight)
+#define COLOR_CHROME_BRIGHT 0xE0E0E0  (bright reflection)
+#define COLOR_CHROME_MID    0x909090  (mid chrome)
+#define COLOR_CHROME_DARK   0x484848  (dark reflection)
+#define COLOR_CHROME_SHADOW 0x202020  (deep shadow)
+#define COLOR_CHROME_EDGE   0x606060  (edge highlight)
+
+================================================================================
+                              TODO / NEXT STEPS
+================================================================================
+
+[ ] Wire up dual MAX9814 mics and test MIMIC recording
+[ ] Add SD card recording/playback for MIMIC
+[ ] Add playback with reverse option
+[ ] Add anomaly timestamp markers for quick navigation
+[ ] Implement Tarot card reader feature
+[ ] Add actual volume/brightness control in Settings
+[ ] Design and 3D print enclosure
+[ ] Add battery management / charging indicator
+[ ] Add I2S audio output for speaker playback
+
+================================================================================
+                              BUILD COMMAND
+================================================================================
+
+pio run -t upload --upload-port COM12
+
+================================================================================
+                                 NOTES
+================================================================================
+
+- TEA5767 FM radio module shares I2C bus with touch controller (works fine)
+- Chrome ball grid was attempted but crashed device (too many LVGL objects)
+- Spirit Box works great - "better than the iconic ones" per user testing
+- GFX Library pinned to version 1.3.7 (newer versions incompatible)
+- LVGL version 8.4.0
+
+================================================================================
+                          Created: January 2026
+                      For: PARANOISE Development Project
+================================================================================
