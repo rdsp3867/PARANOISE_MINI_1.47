@@ -47,13 +47,9 @@
 #define AUDIO_BUFFER_SIZE 512
 
 // ============== SD CARD (SD_MMC - onboard TF slot) ==============
-// 4-bit mode as per Waveshare demo
 #define SD_MMC_CLK  14
 #define SD_MMC_CMD  15
 #define SD_MMC_D0   16
-#define SD_MMC_D1   18
-#define SD_MMC_D2   17
-#define SD_MMC_D3   21
 bool sdCardPresent = false;
 
 // ============== I2S AUDIO OUTPUT (for EVP playback) ==============
@@ -1210,27 +1206,38 @@ void load_paranoise_screen() {
 
 // ============== SD CARD FUNCTIONS ==============
 bool initSDCard() {
-    Serial.println("Initializing SD Card (4-bit mode)...");
+    Serial.println("Initializing SD Card...");
+    Serial.printf("Pins: CLK=%d, CMD=%d, D0=%d\n", SD_MMC_CLK, SD_MMC_CMD, SD_MMC_D0);
 
-    // Set up SD_MMC pins for 4-bit mode (as per Waveshare demo)
-    if (!SD_MMC.setPins(SD_MMC_CLK, SD_MMC_CMD, SD_MMC_D0, SD_MMC_D1, SD_MMC_D2, SD_MMC_D3)) {
+    // Enable internal pullups on SD pins (required for some boards)
+    pinMode(SD_MMC_CLK, INPUT_PULLUP);
+    pinMode(SD_MMC_CMD, INPUT_PULLUP);
+    pinMode(SD_MMC_D0, INPUT_PULLUP);
+    delay(100);
+
+    // Set up SD_MMC pins for 1-bit mode
+    if (!SD_MMC.setPins(SD_MMC_CLK, SD_MMC_CMD, SD_MMC_D0)) {
         Serial.println("ERROR: SD_MMC.setPins() failed!");
         return false;
     }
 
-    // Mount in 4-bit mode (false = 4-bit, true = 1-bit)
-    if (!SD_MMC.begin("/sdcard", false)) {
-        Serial.println("ERROR: SD_MMC.begin() failed - trying 1-bit mode...");
+    // Give SD card plenty of time to stabilize
+    delay(500);
 
-        // Fallback to 1-bit mode
-        if (!SD_MMC.begin("/sdcard", true)) {
-            Serial.println("ERROR: SD Card mount failed completely!");
+    // Mount in 1-bit mode with slower probing speed first
+    Serial.println("Trying SD mount at probing speed...");
+    if (!SD_MMC.begin("/sdcard", true, false, SDMMC_FREQ_PROBING)) {
+        Serial.println("Probing failed, trying default speed...");
+
+        if (!SD_MMC.begin("/sdcard", true, false, SDMMC_FREQ_DEFAULT)) {
+            Serial.println("ERROR: SD Card mount failed!");
+            Serial.println("- Is card inserted fully?");
+            Serial.println("- Is card FAT32 formatted?");
+            Serial.println("- Is card write-lock switch OFF?");
             return false;
         }
-        Serial.println("SD Card mounted in 1-bit fallback mode");
-    } else {
-        Serial.println("SD Card mounted in 4-bit mode");
     }
+    Serial.println("SD Card mounted successfully");
 
     // Card mounted - show info
     uint8_t cardType = SD_MMC.cardType();
@@ -2725,8 +2732,17 @@ void load_settings_screen() {
 // ============== SETUP ==============
 void setup() {
     Serial.begin(115200);
-    delay(100);
+    delay(500);  // Let SD card and peripherals power up
     Serial.println("PARANOISE Starting...");
+
+    // Init SD Card FIRST (before anything else uses the pins)
+    sdCardPresent = initSDCard();
+    if (sdCardPresent) {
+        Serial.println("SD Card ready for recording");
+        scanRecordings();
+    } else {
+        Serial.println("No SD Card - recordings will not be saved");
+    }
 
     // Init display
     if (!gfx->begin()) {
@@ -2758,15 +2774,6 @@ void setup() {
         radio.mute(true);  // Start muted until Spirit Box is activated
     } else {
         Serial.println("SI4703 not found - running in demo mode");
-    }
-
-    // Init SD Card
-    sdCardPresent = initSDCard();
-    if (sdCardPresent) {
-        Serial.println("SD Card ready for recording");
-        scanRecordings();
-    } else {
-        Serial.println("No SD Card - recordings will not be saved");
     }
 
     // Init I2S for audio playback
