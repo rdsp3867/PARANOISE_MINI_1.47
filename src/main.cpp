@@ -19,7 +19,10 @@
 #include <FS.h>
 #include <driver/i2s.h>
 #include "esp_lcd_touch_axs5106l.h"
-#include "TEA5767.h"
+#include "SI4703.h"
+
+// SI4703 FM Radio reset pin
+#define SI4703_RST 9
 
 // ============== PIN DEFINITIONS ==============
 #define GFX_BL    46
@@ -83,8 +86,8 @@ Arduino_GFX *gfx = new Arduino_ST7789(
     172, 320, 34, 0, 34, 0
 );
 
-// ============== FM RADIO ==============
-TEA5767 radio(&Wire);
+// ============== FM RADIO (SI4703) ==============
+SI4703 radio(&Wire, SI4703_RST, TOUCH_SDA);  // RST=9, SDIO=42 (shared with I2C)
 bool radioInitialized = false;
 
 // ============== LVGL ==============
@@ -139,8 +142,8 @@ lv_obj_t *chrome_mhz_label;   // MHz label inside spinner
 int chrome_rotation = 0;
 lv_timer_t *chrome_timer = NULL;
 
-// Volume control
-int radioVolume = 50;  // 0-100
+// Volume control (SI4703 uses 0-15)
+uint8_t radioVolume = 8;  // 0-15 for SI4703
 lv_obj_t *volume_arc;
 lv_obj_t *volume_label;
 
@@ -2738,19 +2741,23 @@ void setup() {
     pinMode(GFX_BL, OUTPUT);
     digitalWrite(GFX_BL, HIGH);
 
-    // Init touch
+    // Select SI4703 I2C mode BEFORE starting I2C bus
+    // This must happen before Wire.begin() since it manipulates SDA pin
+    SI4703::selectI2CMode(SI4703_RST, TOUCH_SDA);
+
+    // Init touch (starts I2C bus)
     Wire.begin(TOUCH_SDA, TOUCH_SCL);
     bsp_touch_init(&Wire, TOUCH_RST, TOUCH_INT, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 
-    // Init FM Radio
+    // Init FM Radio (I2C bus already started)
     delay(100);
     radioInitialized = radio.init();
     if (radioInitialized) {
-        Serial.println("TEA5767 initialized");
+        Serial.println("SI4703 initialized");
         radio.setFrequency(88.0);
         radio.mute(true);  // Start muted until Spirit Box is activated
     } else {
-        Serial.println("TEA5767 not found - running in demo mode");
+        Serial.println("SI4703 not found - running in demo mode");
     }
 
     // Init SD Card
