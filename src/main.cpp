@@ -47,9 +47,10 @@
 #define AUDIO_BUFFER_SIZE 512
 
 // ============== SD CARD (SD_MMC - onboard TF slot) ==============
-#define SD_MMC_CLK  14
+// From schematic: CLK=16, CMD=15, D0=17, D1=18, D2=13, D3=14
+#define SD_MMC_CLK  16
 #define SD_MMC_CMD  15
-#define SD_MMC_D0   16
+#define SD_MMC_D0   17
 bool sdCardPresent = false;
 
 // ============== I2S AUDIO OUTPUT (for EVP playback) ==============
