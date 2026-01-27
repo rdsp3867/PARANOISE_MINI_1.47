@@ -20,6 +20,7 @@
 #include <driver/i2s.h>
 #include "esp_lcd_touch_axs5106l.h"
 #include "SI4703.h"
+#include "esp_task_wdt.h"
 
 // SI4703 FM Radio reset pin
 #define SI4703_RST 9
@@ -200,6 +201,9 @@ File playbackFile;
 uint32_t playbackFileSize = 0;
 uint32_t playbackPosition = 0;
 uint32_t playbackDataStart = 44;  // WAV header size
+bool playbackMono = false;
+uint32_t playbackWavRate = 8000;
+int16_t i2sStereoBuffer[I2S_BUFFER_SIZE * 2];  // For mono->stereo expansion
 lv_timer_t *playback_timer = NULL;
 int16_t playbackBuffer[I2S_BUFFER_SIZE];
 
@@ -379,9 +383,20 @@ bool startPlayback(const char* filename) {
 
     // Get data size from header (bytes 40-43)
     uint32_t dataSize = header[40] | (header[41] << 8) | (header[42] << 16) | (header[43] << 24);
+
+    // Read sample rate from WAV header and set I2S to match
+    uint32_t wavSampleRate = header[24] | (header[25] << 8) | (header[26] << 16) | (header[27] << 24);
+    uint16_t wavChannels = header[22] | (header[23] << 8);
+    if (wavSampleRate >= 4000 && wavSampleRate <= 48000) {
+        i2s_set_sample_rates(I2S_PORT, wavSampleRate);
+        Serial.printf("I2S rate set to: %lu Hz, channels: %u\n", wavSampleRate, wavChannels);
+    }
+
     playbackFileSize = dataSize;
     playbackPosition = 0;
     playbackDataStart = 44;
+    playbackMono = (wavChannels == 1);
+    playbackWavRate = wavSampleRate;
 
     Serial.printf("Playing: %s (%lu bytes)\n", filename, dataSize);
 
@@ -420,9 +435,18 @@ void playbackTimerCallback(lv_timer_t *timer) {
         return;
     }
 
-    // Write to I2S
-    size_t bytesWritten = 0;
-    i2s_write(I2S_PORT, playbackBuffer, bytesRead, &bytesWritten, portMAX_DELAY);
+    // Write to I2S - expand mono to stereo if needed
+    size_t i2sBytesWritten = 0;
+    if (playbackMono) {
+        int numSamples = bytesRead / sizeof(int16_t);
+        for (int i = 0; i < numSamples; i++) {
+            i2sStereoBuffer[i * 2] = playbackBuffer[i];
+            i2sStereoBuffer[i * 2 + 1] = playbackBuffer[i];
+        }
+        i2s_write(I2S_PORT, i2sStereoBuffer, numSamples * 4, &i2sBytesWritten, portMAX_DELAY);
+    } else {
+        i2s_write(I2S_PORT, playbackBuffer, bytesRead, &i2sBytesWritten, portMAX_DELAY);
+    }
 
     playbackPosition += bytesRead;
 
@@ -433,9 +457,10 @@ void playbackTimerCallback(lv_timer_t *timer) {
             lv_bar_set_value(player_progress_bar, progress, LV_ANIM_OFF);
         }
 
-        // Update time display (approximate)
-        uint32_t totalSeconds = playbackFileSize / (PLAYBACK_SAMPLE_RATE * 2 * 2);  // stereo 16-bit
-        uint32_t currentSeconds = playbackPosition / (PLAYBACK_SAMPLE_RATE * 2 * 2);
+        // Update time display
+        uint32_t bytesPerSec = playbackMono ? (playbackWavRate * 2) : (playbackWavRate * 4);
+        uint32_t totalSeconds = bytesPerSec > 0 ? playbackFileSize / bytesPerSec : 0;
+        uint32_t currentSeconds = bytesPerSec > 0 ? playbackPosition / bytesPerSec : 0;
         if (player_time_label != NULL) {
             char timeStr[16];
             snprintf(timeStr, sizeof(timeStr), "%lu:%02lu / %lu:%02lu",
@@ -1361,52 +1386,105 @@ void deleteCurrentRecording() {
 }
 
 // ============== MIMIC AUDIO FUNCTIONS ==============
-void sampleAudio() {
-    // Read both microphones
-    int16_t leftSample = analogRead(MIC_LEFT_PIN) - 2048;  // Center around 0
-    int16_t rightSample = analogRead(MIC_RIGHT_PIN) - 2048;
+// SD write buffer for batched writes
+#define SD_WRITE_BUF_SIZE 4096
+int16_t sdWriteBuffer[SD_WRITE_BUF_SIZE / 2];
+volatile int sdWriteBufPos = 0;
 
-    // Noise reduction: subtract common signal (ambient noise)
-    int16_t commonSignal = (leftSample + rightSample) / 2;
-    int16_t diffSignal = abs(leftSample - rightSample);
+// Sample ring buffer - sampling fills it, display timer drains to SD
+#define SAMPLE_RING_SIZE 8192
+int16_t sampleRing[SAMPLE_RING_SIZE];
+volatile int sampleRingHead = 0;
+volatile int sampleRingTail = 0;
 
-    // The "clean" signal emphasizes differences between channels
-    int16_t cleanSample;
-    if (noiseReductionEnabled) {
-        // Blend: keep some stereo, reduce common noise
-        cleanSample = (leftSample + rightSample) / 2;
-        cleanSample = cleanSample - (commonSignal / 3);  // Subtract 1/3 of common noise
-    } else {
-        cleanSample = (leftSample + rightSample) / 2;  // Just average
+// Waveform peak tracking (updated by sample task, read by display timer)
+volatile int16_t currentPeak = 0;
+volatile bool audioTaskActive = false;  // Separate flag for Core 0 task
+TaskHandle_t audioTaskHandle = NULL;
+
+// FreeRTOS task on Core 0: tight-loop 8kHz sampling
+void audioSamplingTask(void *param) {
+    // Remove this task from watchdog
+    esp_task_wdt_delete(NULL);
+
+    uint32_t sampleCount = 0;
+    int16_t peak = 0;
+
+    while (true) {
+        if (!audioTaskActive) {
+            peak = 0;
+            sampleCount = 0;
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        int16_t sample = analogRead(MIC_LEFT_PIN) - 2048;
+
+        // Push to ring buffer (16-bit scaled)
+        int nextHead = (sampleRingHead + 1) % SAMPLE_RING_SIZE;
+        if (nextHead != sampleRingTail) {
+            sampleRing[sampleRingHead] = sample << 4;
+            sampleRingHead = nextHead;
+        }
+
+        // Track peak for waveform (raw 12-bit)
+        int16_t cleanSample = noiseReductionEnabled ? sample - (sample / 3) : sample;
+        if (abs(cleanSample) > abs(peak)) {
+            peak = cleanSample;
+        }
+
+        sampleCount++;
+        // Update peak for display every ~64 samples and reset
+        if ((sampleCount & 0x3F) == 0) {
+            currentPeak = peak;
+            peak = 0;
+        }
+
+        // Yield every ~4000 samples (~0.5sec) to feed idle task
+        if ((sampleCount & 0xFFF) == 0) {
+            vTaskDelay(1);
+        }
+
+        // ~8kHz: analogRead takes ~100us on ESP32-S3, need 125us total
+        delayMicroseconds(25);
     }
+}
 
-    // Save to SD card if recording and SD present
-    if (sdCardPresent && recordingFile) {
-        // Write stereo samples (left, right) as 16-bit
-        int16_t samples[2] = {leftSample, rightSample};
-        recordingFile.write((uint8_t*)samples, 4);
-        bytesWritten += 4;
+void flushRingToSD() {
+    // Drain ring buffer to SD card
+    if (!sdCardPresent || !recordingFile) return;
+
+    while (sampleRingTail != sampleRingHead) {
+        sdWriteBuffer[sdWriteBufPos++] = sampleRing[sampleRingTail];
+        sampleRingTail = (sampleRingTail + 1) % SAMPLE_RING_SIZE;
+
+        if (sdWriteBufPos >= SD_WRITE_BUF_SIZE / 2) {
+            size_t written = recordingFile.write((uint8_t*)sdWriteBuffer, sdWriteBufPos * 2);
+            bytesWritten += written;
+            sdWriteBufPos = 0;
+        }
     }
+}
+
+void updateWaveAndAnomaly() {
+    int16_t peak = currentPeak;
 
     // Store in buffer
-    audioBufferLeft[audioBufferIndex] = leftSample;
-    audioBufferRight[audioBufferIndex] = rightSample;
+    audioBufferLeft[audioBufferIndex] = peak;
+    audioBufferRight[audioBufferIndex] = peak;
     audioBufferIndex = (audioBufferIndex + 1) % AUDIO_BUFFER_SIZE;
 
-    // Update waveform display data
-    int8_t waveVal = constrain(cleanSample / 32, -30, 30);  // Scale for display
+    // Update waveform display
+    int8_t waveVal = constrain(peak / 32, -30, 30);
     waveformData[waveformIndex] = waveVal;
     waveformIndex = (waveformIndex + 1) % WAVEFORM_WIDTH;
 
-    // Anomaly detection - check if signal exceeds threshold
-    int16_t signalLevel = abs(cleanSample);
-
-    // Adaptive noise floor (slowly adjusts to ambient level)
+    // Anomaly detection
+    int16_t signalLevel = abs(peak);
     noiseFloor = (noiseFloor * 31 + signalLevel) / 32;
 
-    // Check for anomaly (signal significantly above noise floor)
     if (signalLevel > noiseFloor + anomalyThreshold) {
-        if (millis() - lastAnomalyTime > 500) {  // Debounce 500ms
+        if (millis() - lastAnomalyTime > 500) {
             anomalyCount++;
             anomalyFlash = true;
             lastAnomalyTime = millis();
@@ -1474,9 +1552,11 @@ void updateMimicDisplay() {
     }
 }
 
-static void mimic_timer_cb(lv_timer_t *timer) {
+// Display timer: SD flush + waveform + display (runs every 30ms)
+static void display_timer_cb(lv_timer_t *timer) {
     if (mimicRecording) {
-        sampleAudio();
+        flushRingToSD();
+        updateWaveAndAnomaly();
         drawWaveform();
         updateMimicDisplay();
     }
@@ -1485,6 +1565,7 @@ static void mimic_timer_cb(lv_timer_t *timer) {
 void startRecording() {
     mimicRecording = true;
     recordingStartTime = millis();
+    sdWriteBufPos = 0;
     anomalyCount = 0;
     noiseFloor = 0;
     waveformIndex = 0;
@@ -1497,7 +1578,7 @@ void startRecording() {
         snprintf(currentFileName, sizeof(currentFileName), "/recordings/EVP_%04d.wav", fileIndex);
         recordingFile = SD_MMC.open(currentFileName, FILE_WRITE);
         if (recordingFile) {
-            writeWavHeader(recordingFile, SAMPLE_RATE, 16, 2);  // 16-bit stereo
+            writeWavHeader(recordingFile, SAMPLE_RATE, 16, 1);  // 16-bit mono
             Serial.printf("Recording to: %s\n", currentFileName);
         }
     }
@@ -1507,8 +1588,14 @@ void startRecording() {
     lv_label_set_text(mimic_status_label, "RECORDING");
     lv_obj_set_style_text_color(mimic_status_label, lv_color_hex(0xFF3333), 0);
 
+    sampleRingHead = 0;
+    sampleRingTail = 0;
+
+    // Activate FreeRTOS sampling task on Core 0
+    audioTaskActive = true;
+
     if (mimic_timer == NULL) {
-        mimic_timer = lv_timer_create(mimic_timer_cb, 8, NULL);  // ~125Hz sampling display
+        mimic_timer = lv_timer_create(display_timer_cb, 30, NULL);  // 30ms - display + SD flush
     } else {
         lv_timer_resume(mimic_timer);
     }
@@ -1518,9 +1605,32 @@ void stopRecording() {
     mimicRecording = false;
     recordingDuration = millis() - recordingStartTime;
 
-    // Close the WAV file and update header with final size
+    // Flush buffer and close WAV file
     if (recordingFile) {
-        updateWavHeader(recordingFile, bytesWritten);
+        if (sdWriteBufPos > 0) {
+            size_t written = recordingFile.write((uint8_t*)sdWriteBuffer, sdWriteBufPos * 2);
+            bytesWritten += written;
+            sdWriteBufPos = 0;
+        }
+        // Calculate actual sample rate and write to header
+        uint32_t actualRate = SAMPLE_RATE;
+        if (recordingDuration > 0) {
+            uint32_t totalSamples = bytesWritten / 2;  // mono 16-bit = 2 bytes per sample
+            actualRate = (uint32_t)((uint64_t)totalSamples * 1000 / recordingDuration);
+            // No clamp - write actual rate so playback timing matches exactly
+            Serial.printf("Actual rate: %lu Hz (%lu samples in %lu ms)\n", actualRate, totalSamples, recordingDuration);
+        }
+        // Update header with actual data size and sample rate
+        uint32_t fileSize = 36 + bytesWritten;
+        recordingFile.seek(4);
+        recordingFile.write((uint8_t*)&fileSize, 4);
+        recordingFile.seek(24);
+        recordingFile.write((uint8_t*)&actualRate, 4);
+        uint32_t byteRate = actualRate * 1 * 16 / 8;  // mono 16-bit
+        recordingFile.seek(28);
+        recordingFile.write((uint8_t*)&byteRate, 4);
+        recordingFile.seek(40);
+        recordingFile.write((uint8_t*)&bytesWritten, 4);
         recordingFile.close();
         Serial.printf("Saved: %s (%lu bytes)\n", currentFileName, bytesWritten);
 
@@ -1543,6 +1653,8 @@ void stopRecording() {
     }
 
     lv_obj_set_style_bg_color(mimic_screen, COLOR_BLACK, 0);
+
+    audioTaskActive = false;  // Stop FreeRTOS sampling task
 
     if (mimic_timer != NULL) {
         lv_timer_pause(mimic_timer);
@@ -2786,6 +2898,9 @@ void setup() {
     }
 
     // Seed random for flutter
+    // Launch audio sampling task on Core 0
+    xTaskCreatePinnedToCore(audioSamplingTask, "AudioSample", 4096, NULL, 1, &audioTaskHandle, 0);
+
     randomSeed(analogRead(0) ^ millis());
 
     // Init LVGL
