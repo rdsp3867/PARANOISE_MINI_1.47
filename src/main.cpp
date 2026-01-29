@@ -2729,6 +2729,20 @@ static void erase_btn_event(lv_event_t *e) {
     eraseAllRecordings();
 }
 
+// Delete single EVP callback
+static void delete_evp_event(lv_event_t *e) {
+    int fileIndex = (int)(intptr_t)lv_event_get_user_data(e);
+    if (fileIndex >= 0 && fileIndex < totalRecordings) {
+        char fullPath[64];
+        snprintf(fullPath, sizeof(fullPath), "/recordings/%s", playbackFiles[fileIndex]);
+        if (SD_MMC.remove(fullPath)) {
+            Serial.printf("Deleted: %s\n", fullPath);
+            scanRecordings();
+            load_settings_screen();  // Refresh the screen
+        }
+    }
+}
+
 void load_settings_screen() {
     settings_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(settings_screen, COLOR_BLACK, 0);
@@ -2744,89 +2758,146 @@ void load_settings_screen() {
     lv_label_set_text(title, "SETTINGS");
     lv_obj_set_style_text_color(title, COLOR_TEAL, 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_18, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
 
     // Chrome separator
     lv_obj_t *line1 = lv_obj_create(settings_screen);
-    lv_obj_set_size(line1, 160, 2);
-    lv_obj_align(line1, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_set_size(line1, 160, 1);
+    lv_obj_align(line1, LV_ALIGN_TOP_MID, 0, 32);
     lv_obj_set_style_bg_color(line1, COLOR_CHROME_MID, 0);
     lv_obj_set_style_border_width(line1, 0, 0);
 
-    // Brightness slider
+    // Brightness row (compact)
     lv_obj_t *bright_label = lv_label_create(settings_screen);
-    lv_label_set_text(bright_label, "Brightness");
+    lv_label_set_text(bright_label, "Bright");
     lv_obj_set_style_text_color(bright_label, COLOR_WHITE, 0);
-    lv_obj_set_style_text_font(bright_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(bright_label, LV_ALIGN_TOP_LEFT, 12, 50);
+    lv_obj_set_style_text_font(bright_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(bright_label, LV_ALIGN_TOP_LEFT, 8, 40);
 
     lv_obj_t *bright_slider = lv_slider_create(settings_screen);
-    lv_obj_set_size(bright_slider, 90, 8);
-    lv_obj_align(bright_slider, LV_ALIGN_TOP_RIGHT, -12, 54);
+    lv_obj_set_size(bright_slider, 100, 6);
+    lv_obj_align(bright_slider, LV_ALIGN_TOP_RIGHT, -8, 42);
     lv_slider_set_value(bright_slider, 80, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(bright_slider, COLOR_DARK, LV_PART_MAIN);
     lv_obj_set_style_bg_color(bright_slider, COLOR_TEAL, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(bright_slider, COLOR_WHITE, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(bright_slider, 3, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(bright_slider, 2, LV_PART_KNOB);
 
-    // Volume slider
+    // Volume row (compact)
     lv_obj_t *vol_label = lv_label_create(settings_screen);
     lv_label_set_text(vol_label, "Volume");
     lv_obj_set_style_text_color(vol_label, COLOR_WHITE, 0);
-    lv_obj_set_style_text_font(vol_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(vol_label, LV_ALIGN_TOP_LEFT, 12, 90);
+    lv_obj_set_style_text_font(vol_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(vol_label, LV_ALIGN_TOP_LEFT, 8, 60);
 
     lv_obj_t *vol_slider = lv_slider_create(settings_screen);
-    lv_obj_set_size(vol_slider, 90, 8);
-    lv_obj_align(vol_slider, LV_ALIGN_TOP_RIGHT, -12, 94);
+    lv_obj_set_size(vol_slider, 100, 6);
+    lv_obj_align(vol_slider, LV_ALIGN_TOP_RIGHT, -8, 62);
     lv_slider_set_value(vol_slider, 70, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(vol_slider, COLOR_DARK, LV_PART_MAIN);
     lv_obj_set_style_bg_color(vol_slider, COLOR_TEAL, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(vol_slider, COLOR_WHITE, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(vol_slider, 3, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(vol_slider, 2, LV_PART_KNOB);
 
     // Chrome separator
     lv_obj_t *line2 = lv_obj_create(settings_screen);
-    lv_obj_set_size(line2, 160, 2);
-    lv_obj_align(line2, LV_ALIGN_TOP_MID, 0, 130);
+    lv_obj_set_size(line2, 160, 1);
+    lv_obj_align(line2, LV_ALIGN_TOP_MID, 0, 82);
     lv_obj_set_style_bg_color(line2, COLOR_CHROME_MID, 0);
     lv_obj_set_style_border_width(line2, 0, 0);
 
-    // SD Card section
-    lv_obj_t *sd_title = lv_label_create(settings_screen);
-    lv_label_set_text(sd_title, "SD CARD");
-    lv_obj_set_style_text_color(sd_title, COLOR_CHROME_MID, 0);
-    lv_obj_set_style_text_font(sd_title, &lv_font_montserrat_12, 0);
-    lv_obj_align(sd_title, LV_ALIGN_TOP_MID, 0, 140);
+    // EVP LOG title
+    lv_obj_t *evp_title = lv_label_create(settings_screen);
+    lv_label_set_text(evp_title, "EVP LOG");
+    lv_obj_set_style_text_color(evp_title, COLOR_TEAL, 0);
+    lv_obj_set_style_text_font(evp_title, &lv_font_montserrat_14, 0);
+    lv_obj_align(evp_title, LV_ALIGN_TOP_MID, 0, 88);
 
-    // SD card status
+    // SD status (compact, inline)
     lv_obj_t *sd_status = lv_label_create(settings_screen);
-    if (sdCardPresent) {
-        char sdMsg[32];
-        snprintf(sdMsg, sizeof(sdMsg), "%d recordings", totalRecordings);
+    if (sdCardPresent && totalRecordings > 0) {
+        char sdMsg[24];
+        snprintf(sdMsg, sizeof(sdMsg), "(%d files)", totalRecordings);
         lv_label_set_text(sd_status, sdMsg);
-        lv_obj_set_style_text_color(sd_status, COLOR_WHITE, 0);
+        lv_obj_set_style_text_color(sd_status, COLOR_DIM, 0);
+    } else if (!sdCardPresent) {
+        lv_label_set_text(sd_status, "(No SD Card)");
+        lv_obj_set_style_text_color(sd_status, lv_color_hex(0xFF6666), 0);
     } else {
-        lv_label_set_text(sd_status, "No SD Card");
+        lv_label_set_text(sd_status, "(Empty)");
         lv_obj_set_style_text_color(sd_status, COLOR_DIM, 0);
     }
-    lv_obj_set_style_text_font(sd_status, &lv_font_montserrat_14, 0);
-    lv_obj_align(sd_status, LV_ALIGN_TOP_MID, 0, 158);
+    lv_obj_set_style_text_font(sd_status, &lv_font_montserrat_12, 0);
+    lv_obj_align(sd_status, LV_ALIGN_TOP_MID, 0, 105);
 
-    // Erase button
+    // Scrollable EVP list container
+    lv_obj_t *evp_list = lv_obj_create(settings_screen);
+    lv_obj_set_size(evp_list, 156, 120);
+    lv_obj_align(evp_list, LV_ALIGN_TOP_MID, 0, 118);
+    lv_obj_set_style_bg_color(evp_list, COLOR_DARK, 0);
+    lv_obj_set_style_border_color(evp_list, COLOR_CHROME_DARK, 0);
+    lv_obj_set_style_border_width(evp_list, 1, 0);
+    lv_obj_set_style_radius(evp_list, 4, 0);
+    lv_obj_set_style_pad_all(evp_list, 4, 0);
+    lv_obj_set_flex_flow(evp_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(evp_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollbar_mode(evp_list, LV_SCROLLBAR_MODE_AUTO);
+
+    // Populate EVP list
+    if (sdCardPresent && totalRecordings > 0) {
+        for (int i = 0; i < totalRecordings; i++) {
+            // Row container
+            lv_obj_t *row = lv_obj_create(evp_list);
+            lv_obj_set_size(row, 140, 22);
+            lv_obj_set_style_bg_color(row, COLOR_BLACK, 0);
+            lv_obj_set_style_border_width(row, 0, 0);
+            lv_obj_set_style_pad_all(row, 0, 0);
+            lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+            // File name label
+            lv_obj_t *fname = lv_label_create(row);
+            lv_label_set_text(fname, playbackFiles[i]);
+            lv_obj_set_style_text_color(fname, COLOR_WHITE, 0);
+            lv_obj_set_style_text_font(fname, &lv_font_montserrat_12, 0);
+            lv_obj_align(fname, LV_ALIGN_LEFT_MID, 2, 0);
+
+            // Delete X button
+            lv_obj_t *del_btn = lv_btn_create(row);
+            lv_obj_set_size(del_btn, 20, 18);
+            lv_obj_align(del_btn, LV_ALIGN_RIGHT_MID, -2, 0);
+            lv_obj_set_style_bg_color(del_btn, lv_color_hex(0x660000), 0);
+            lv_obj_set_style_border_width(del_btn, 0, 0);
+            lv_obj_set_style_radius(del_btn, 3, 0);
+            lv_obj_set_style_pad_all(del_btn, 0, 0);
+            lv_obj_add_event_cb(del_btn, delete_evp_event, LV_EVENT_CLICKED, (void*)(intptr_t)i);
+
+            lv_obj_t *x_label = lv_label_create(del_btn);
+            lv_label_set_text(x_label, "X");
+            lv_obj_set_style_text_color(x_label, lv_color_hex(0xFF6666), 0);
+            lv_obj_set_style_text_font(x_label, &lv_font_montserrat_12, 0);
+            lv_obj_center(x_label);
+        }
+    } else {
+        lv_obj_t *empty_label = lv_label_create(evp_list);
+        lv_label_set_text(empty_label, sdCardPresent ? "No recordings" : "Insert SD Card");
+        lv_obj_set_style_text_color(empty_label, COLOR_DIM, 0);
+        lv_obj_set_style_text_font(empty_label, &lv_font_montserrat_12, 0);
+    }
+
+    // ERASE ALL button
     lv_obj_t *erase_btn = lv_btn_create(settings_screen);
-    lv_obj_set_size(erase_btn, 140, 40);
-    lv_obj_align(erase_btn, LV_ALIGN_TOP_MID, 0, 185);
-    lv_obj_set_style_bg_color(erase_btn, lv_color_hex(0x660000), 0);  // Dark red
+    lv_obj_set_size(erase_btn, 100, 28);
+    lv_obj_align(erase_btn, LV_ALIGN_TOP_MID, 0, 245);
+    lv_obj_set_style_bg_color(erase_btn, lv_color_hex(0x660000), 0);
     lv_obj_set_style_border_color(erase_btn, lv_color_hex(0xFF3333), 0);
     lv_obj_set_style_border_width(erase_btn, 1, 0);
-    lv_obj_set_style_radius(erase_btn, 6, 0);
+    lv_obj_set_style_radius(erase_btn, 4, 0);
     lv_obj_add_event_cb(erase_btn, erase_btn_event, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *erase_label = lv_label_create(erase_btn);
-    lv_label_set_text(erase_label, "ERASE ALL EVPs");
+    lv_label_set_text(erase_label, "ERASE ALL");
     lv_obj_set_style_text_color(erase_label, lv_color_hex(0xFF6666), 0);
-    lv_obj_set_style_text_font(erase_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(erase_label, &lv_font_montserrat_12, 0);
     lv_obj_center(erase_label);
 
     // Erase status feedback
@@ -2834,9 +2905,9 @@ void load_settings_screen() {
     lv_label_set_text(erase_status_label, "");
     lv_obj_set_style_text_color(erase_status_label, COLOR_DIM, 0);
     lv_obj_set_style_text_font(erase_status_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(erase_status_label, LV_ALIGN_TOP_MID, 0, 232);
+    lv_obj_align(erase_status_label, LV_ALIGN_TOP_MID, 0, 276);
 
-    // Back button - use simple_back to avoid Spirit Box cleanup crash
+    // Back button
     lv_obj_t *back_btn = lv_btn_create(settings_screen);
     lv_obj_set_size(back_btn, 50, 26);
     lv_obj_align(back_btn, LV_ALIGN_BOTTOM_LEFT, 8, -8);
