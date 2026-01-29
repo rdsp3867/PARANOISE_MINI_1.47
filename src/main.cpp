@@ -21,6 +21,7 @@
 #include "esp_lcd_touch_axs5106l.h"
 #include "SI4703.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
 
 // SI4703 FM Radio reset pin
 #define SI4703_RST 9
@@ -1397,57 +1398,57 @@ int16_t sampleRing[SAMPLE_RING_SIZE];
 volatile int sampleRingHead = 0;
 volatile int sampleRingTail = 0;
 
-// Waveform peak tracking (updated by sample task, read by display timer)
+// Waveform peak tracking (updated by timer callback, read by display timer)
 volatile int16_t currentPeak = 0;
-volatile bool audioTaskActive = false;  // Separate flag for Core 0 task
-TaskHandle_t audioTaskHandle = NULL;
+volatile bool audioTaskActive = false;
+volatile uint32_t sampleCount = 0;
+volatile int16_t isrPeak = 0;
 
-// FreeRTOS task on Core 0: tight-loop 8kHz sampling
-void audioSamplingTask(void *param) {
-    // Remove this task from watchdog
-    esp_task_wdt_delete(NULL);
+// Hardware timer for precise 8kHz sampling
+esp_timer_handle_t sampleTimer = NULL;
 
-    uint32_t sampleCount = 0;
-    int16_t peak = 0;
+// Timer callback - runs at exactly 8kHz (125us interval)
+static void IRAM_ATTR sampleTimerCallback(void *arg) {
+    if (!audioTaskActive) return;
 
-    while (true) {
-        if (!audioTaskActive) {
-            peak = 0;
-            sampleCount = 0;
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
+    int16_t sample = analogRead(MIC_LEFT_PIN) - 2048;
 
-        int16_t sample = analogRead(MIC_LEFT_PIN) - 2048;
-
-        // Push to ring buffer (16-bit scaled)
-        int nextHead = (sampleRingHead + 1) % SAMPLE_RING_SIZE;
-        if (nextHead != sampleRingTail) {
-            sampleRing[sampleRingHead] = sample << 4;
-            sampleRingHead = nextHead;
-        }
-
-        // Track peak for waveform (raw 12-bit)
-        int16_t cleanSample = noiseReductionEnabled ? sample - (sample / 3) : sample;
-        if (abs(cleanSample) > abs(peak)) {
-            peak = cleanSample;
-        }
-
-        sampleCount++;
-        // Update peak for display every ~64 samples and reset
-        if ((sampleCount & 0x3F) == 0) {
-            currentPeak = peak;
-            peak = 0;
-        }
-
-        // Yield every ~4000 samples (~0.5sec) to feed idle task
-        if ((sampleCount & 0xFFF) == 0) {
-            vTaskDelay(1);
-        }
-
-        // ~8kHz: analogRead takes ~100us on ESP32-S3, need 125us total
-        delayMicroseconds(25);
+    // Push to ring buffer (16-bit scaled)
+    int nextHead = (sampleRingHead + 1) % SAMPLE_RING_SIZE;
+    if (nextHead != sampleRingTail) {
+        sampleRing[sampleRingHead] = sample << 4;
+        sampleRingHead = nextHead;
     }
+
+    // Track peak for waveform
+    int16_t cleanSample = noiseReductionEnabled ? sample - (sample / 3) : sample;
+    if (abs(cleanSample) > abs(isrPeak)) {
+        isrPeak = cleanSample;
+    }
+
+    sampleCount++;
+    if ((sampleCount & 0x3F) == 0) {
+        currentPeak = isrPeak;
+        isrPeak = 0;
+    }
+}
+
+bool initSampleTimer() {
+    esp_timer_create_args_t timer_args = {
+        .callback = sampleTimerCallback,
+        .arg = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "sample_timer",
+        .skip_unhandled_events = true,
+    };
+
+    if (esp_timer_create(&timer_args, &sampleTimer) != ESP_OK) {
+        Serial.println("Failed to create sample timer");
+        return false;
+    }
+
+    Serial.println("Sample timer created (starts with recording)");
+    return true;
 }
 
 void flushRingToSD() {
@@ -1590,9 +1591,13 @@ void startRecording() {
 
     sampleRingHead = 0;
     sampleRingTail = 0;
+    sampleCount = 0;
 
-    // Activate FreeRTOS sampling task on Core 0
+    // Start hardware timer for exact 8kHz sampling (125us = 8000Hz)
     audioTaskActive = true;
+    if (sampleTimer) {
+        esp_timer_start_periodic(sampleTimer, 125);  // 125 microseconds
+    }
 
     if (mimic_timer == NULL) {
         mimic_timer = lv_timer_create(display_timer_cb, 30, NULL);  // 30ms - display + SD flush
@@ -1603,6 +1608,13 @@ void startRecording() {
 
 void stopRecording() {
     mimicRecording = false;
+    audioTaskActive = false;
+
+    // Stop hardware timer
+    if (sampleTimer) {
+        esp_timer_stop(sampleTimer);
+    }
+
     recordingDuration = millis() - recordingStartTime;
 
     // Flush buffer and close WAV file
@@ -2897,9 +2909,10 @@ void setup() {
         Serial.println("I2S init failed - playback disabled");
     }
 
-    // Seed random for flutter
-    // Launch audio sampling task on Core 0
-    xTaskCreatePinnedToCore(audioSamplingTask, "AudioSample", 4096, NULL, 1, &audioTaskHandle, 0);
+    // Init hardware timer for precise 8kHz sampling
+    if (!initSampleTimer()) {
+        Serial.println("Sample timer init failed!");
+    }
 
     randomSeed(analogRead(0) ^ millis());
 
