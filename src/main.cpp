@@ -967,6 +967,8 @@ void create_splash_screen() {
 
 // ============== MAIN MENU SCREEN ==============
 void load_menu_screen() {
+    lv_obj_t *old_scr = lv_scr_act();
+
     menu_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(menu_screen, COLOR_BLACK, 0);
 
@@ -1006,10 +1008,15 @@ void load_menu_screen() {
     create_menu_btn(menu_screen, "SETTINGS", 235, settings_btn_event);
 
     lv_scr_load(menu_screen);
+    if (old_scr && old_scr != menu_screen) {
+        lv_obj_del(old_scr);
+    }
 }
 
 // ============== PARANOISE - SPIRIT BOX SCREEN ==============
 void load_paranoise_screen() {
+    lv_obj_t *old_scr = lv_scr_act();
+
     paranoise_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(paranoise_screen, COLOR_BLACK, 0);
 
@@ -1229,6 +1236,9 @@ void load_paranoise_screen() {
     updateFrequencyDisplay();
 
     lv_scr_load(paranoise_screen);
+    if (old_scr && old_scr != paranoise_screen) {
+        lv_obj_del(old_scr);
+    }
 }
 
 // ============== SD CARD FUNCTIONS ==============
@@ -1404,6 +1414,13 @@ volatile bool audioTaskActive = false;
 volatile uint32_t sampleCount = 0;
 volatile int16_t isrPeak = 0;
 
+// Audio filters
+volatile int32_t hpFilterState = 0;  // High-pass filter state
+#define HP_ALPHA 32          // Higher = more bass cut (32 = ~250Hz cutoff at 8kHz)
+#define NOISE_GATE_THRESH 40 // Noise gate threshold (raw 12-bit units)
+#define NOISE_GATE_HOLD 800  // Hold gate open for N samples after signal (~100ms)
+volatile int noiseGateCounter = 0;
+
 // Hardware timer for precise 8kHz sampling
 esp_timer_handle_t sampleTimer = NULL;
 
@@ -1411,19 +1428,44 @@ esp_timer_handle_t sampleTimer = NULL;
 static void IRAM_ATTR sampleTimerCallback(void *arg) {
     if (!audioTaskActive) return;
 
-    int16_t sample = analogRead(MIC_LEFT_PIN) - 2048;
+    int16_t rawSample = analogRead(MIC_LEFT_PIN) - 2048;
+
+    // High-pass filter (removes DC offset and low-freq hum)
+    // y[n] = x[n] - x[n-1] + alpha * y[n-1]  (alpha close to 1)
+    int32_t hpOutput = rawSample - (hpFilterState >> 8) + ((hpFilterState * (256 - HP_ALPHA)) >> 8);
+    hpFilterState = (hpFilterState * (256 - HP_ALPHA) + (rawSample << 8)) >> 0;
+    hpFilterState = rawSample << 8;  // Store current sample for next iteration
+
+    // Simplified high-pass: subtract running average
+    static int32_t dcOffset = 0;
+    dcOffset = (dcOffset * 255 + (rawSample << 8)) >> 8;
+    int16_t sample = rawSample - (dcOffset >> 8);
+
+    // Noise gate
+    int16_t finalSample = sample;
+    if (noiseReductionEnabled) {
+        if (abs(sample) > NOISE_GATE_THRESH) {
+            noiseGateCounter = NOISE_GATE_HOLD;  // Signal detected, hold gate open
+        }
+        if (noiseGateCounter > 0) {
+            noiseGateCounter--;
+            // Gate open - pass audio through
+        } else {
+            // Gate closed - output silence
+            finalSample = 0;
+        }
+    }
 
     // Push to ring buffer (16-bit scaled)
     int nextHead = (sampleRingHead + 1) % SAMPLE_RING_SIZE;
     if (nextHead != sampleRingTail) {
-        sampleRing[sampleRingHead] = sample << 4;
+        sampleRing[sampleRingHead] = finalSample << 4;
         sampleRingHead = nextHead;
     }
 
-    // Track peak for waveform
-    int16_t cleanSample = noiseReductionEnabled ? sample - (sample / 3) : sample;
-    if (abs(cleanSample) > abs(isrPeak)) {
-        isrPeak = cleanSample;
+    // Track peak for waveform (use filtered sample for display)
+    if (abs(sample) > abs(isrPeak)) {
+        isrPeak = sample;
     }
 
     sampleCount++;
@@ -1592,6 +1634,8 @@ void startRecording() {
     sampleRingHead = 0;
     sampleRingTail = 0;
     sampleCount = 0;
+    hpFilterState = 0;
+    noiseGateCounter = 0;
 
     // Start hardware timer for exact 8kHz sampling (125us = 8000Hz)
     audioTaskActive = true;
@@ -2078,6 +2122,8 @@ void createPlayerPanel(lv_obj_t *parent) {
 
 // ============== MIMIC SCREEN ==============
 void load_mimic_screen() {
+    lv_obj_t *old_scr = lv_scr_act();
+
     mimic_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(mimic_screen, COLOR_BLACK, 0);
 
@@ -2264,6 +2310,9 @@ void load_mimic_screen() {
     createPlayerPanel(mimic_screen);
 
     lv_scr_load(mimic_screen);
+    if (old_scr && old_scr != mimic_screen) {
+        lv_obj_del(old_scr);
+    }
 }
 
 // ============== TAROT CARD DATA ==============
@@ -2597,6 +2646,8 @@ void showTarotReading() {
 
 // ============== TAROT SCREEN ==============
 void load_tarot_screen() {
+    lv_obj_t *old_scr = lv_scr_act();
+
     tarot_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(tarot_screen, COLOR_BLACK, 0);
     tarotPhase = 0;
@@ -2666,6 +2717,9 @@ void load_tarot_screen() {
     lv_obj_center(back_label);
 
     lv_scr_load(tarot_screen);
+    if (old_scr && old_scr != tarot_screen) {
+        lv_obj_del(old_scr);
+    }
 }
 
 // ============== SETTINGS SCREEN ==============
@@ -2744,6 +2798,8 @@ static void delete_evp_event(lv_event_t *e) {
 }
 
 void load_settings_screen() {
+    lv_obj_t *old_scr = lv_scr_act();
+
     settings_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(settings_screen, COLOR_BLACK, 0);
 
@@ -2923,6 +2979,9 @@ void load_settings_screen() {
     lv_obj_center(back_label);
 
     lv_scr_load(settings_screen);
+    if (old_scr && old_scr != settings_screen) {
+        lv_obj_del(old_scr);
+    }
 }
 
 // ============== SETUP ==============
